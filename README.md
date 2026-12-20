@@ -8,7 +8,11 @@ three, the honest result is that **this dataset and model cannot demonstrate
 dementia detection at all**: 16 of 25 held-out patients classified correctly,
 against a 15 of 25 majority-class baseline, Fisher exact p = 0.21.
 
-The audit is the contribution. Every script needed to reproduce it is here.
+**This is not a new discovery.** Leakage in this Kaggle benchmark is already
+documented in the literature; see "Relation to prior work" below. What this
+repository offers is an independent audit carried out from scratch, including
+recovering the hidden patient structure from pixel data alone, and a result
+reported at the correct unit of analysis. Every script reproduces.
 
 ## The three leaks
 
@@ -84,11 +88,41 @@ independent unit, and it is also what a clinician diagnoses.
 either. It is an underpowered experiment, and about 100 test patients would
 be needed for 95% power.
 
-## Why published results on this dataset reach 97%+
+## Relation to prior work
 
-Papers using this benchmark commonly report 97-99%. The three leaks above are
-sufficient to produce those numbers without any clinical signal, and none of
-them is visible unless specifically looked for.
+The leakage described here is known. This audit was done independently, and
+the agreement with published descriptions is what makes it checkable rather
+than novel.
+
+- The patient structure recovered here by clustering matches the literature.
+  Mahmud et al. (PMC12259834) describe the source dataset as "6400
+  T1-weighted MRI images... of 200 anonymous patients, in which each subject
+  has 32 horizontal brain slices." Per-class subject counts reported elsewhere
+  (JASTT, 2026) give 100 Non-Demented and 70 Very Mild Demented, which is
+  exactly the 170 subjects recovered here from pixel correlation alone.
+- A 2026 preprint (preprints.org 202610.2321) applies the same remedy,
+  grouping near-duplicate images by embedding similarity and splitting at
+  group level, and reports that a random split places a near-copy of 35.0% of
+  test images in the training set.
+- A six-model benchmark (Mach. Learn. Knowl. Extr. 8(11):344) retains this
+  dataset "only as a sanity check... because it carries no subject
+  identifiers and is therefore open to image-level leakage," noting that the
+  near-perfect scores obtained on it "are inflated by leakage."
+- Other public work reaches the stronger conclusion that the missing patient
+  identifiers make the dataset "unusable for research"
+  (github.com/genandlam/kaggle-alzheimer-mri).
+
+Papers using this benchmark nonetheless commonly report 97-99%. The three
+leaks above are sufficient to produce those numbers without any clinical
+signal, and none is visible unless specifically looked for.
+
+## What is and is not claimed here
+
+Claimed: an independent, reproducible audit; recovery of the 170-subject
+structure from pixels with no metadata; a patient-level result with an
+interval, a significance test and a power calculation.
+
+Not claimed: a novel finding, a new method, or a model with clinical value.
 
 ## Reproducing the audit
 
