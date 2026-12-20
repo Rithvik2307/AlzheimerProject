@@ -158,4 +158,9 @@ python3 explain.py              # Grad-CAM heatmap
   not" framing the original README implied.
 - Single 2D slices discard the volumetric information clinical assessment
   relies on.
-- `gradcam_result.jpg` predates the corrections and needs regenerating.
+- Grad-CAM on the corrected model attends partly to the skull outline and to
+  regions outside the head entirely, rather than to the ventricles, which are
+  clearly enlarged in the slice shown. That is consistent with a classifier
+  that has not learned anatomy. The earlier version of this README claimed the
+  heatmap showed focus on cortical atrophy and ventricular enlargement; it
+  does not, and saliency maps are easy to over-read.
