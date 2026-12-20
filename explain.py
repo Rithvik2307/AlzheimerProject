@@ -3,26 +3,39 @@ import cv2
 import numpy as np
 from pytorch_grad_cam import GradCAM
 from pytorch_grad_cam.utils.image import show_cam_on_image
-from model import AlzheimerCNN
+from model import build_model, gradcam_target_layers, ARCHITECTURES
 import matplotlib.pyplot as plt
 import os
 
 def generate_heatmap(image_path, model_path="best_model.pth"):
     # 1. Load Model
     device = torch.device("cpu") # Visualization is safer on CPU
-    model = AlzheimerCNN().to(device)
-    model.load_state_dict(torch.load(model_path, map_location=device))
+    ckpt = torch.load(model_path, map_location=device, weights_only=False)
+    arch = ckpt.get("arch", "cnn")
+    classes = ckpt.get("classes", ["Demented", "NonDemented"])
+    model = build_model(arch, num_classes=len(classes)).to(device)
+    model.load_state_dict(ckpt["state_dict"])
     model.eval()
 
-    target_layers = [model.conv3]
+    spec = ARCHITECTURES[arch]
+    target_layers = gradcam_target_layers(model, arch)
 
     # 2. Prepare Image
     img_raw = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
     if img_raw is None:
         raise FileNotFoundError(f"Could not open image at {image_path}")
         
-    img_raw = cv2.resize(img_raw, (128, 128))
-    input_tensor = torch.tensor(img_raw / 255.0, dtype=torch.float32).unsqueeze(0).unsqueeze(0).to(device)
+    size = spec["img_size"]
+    img_raw = cv2.resize(img_raw, (size, size))
+    scaled = torch.tensor(img_raw / 255.0, dtype=torch.float32)
+    if spec["channels"] == 3:
+        # Repeat the slice across RGB and apply ImageNet normalisation,
+        # matching exactly what dataset.py feeds the model.
+        mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+        input_tensor = ((scaled.unsqueeze(0).repeat(3, 1, 1) - mean) / std).unsqueeze(0).to(device)
+    else:
+        input_tensor = scaled.unsqueeze(0).unsqueeze(0).to(device)
 
     rgb_img = cv2.cvtColor(img_raw, cv2.COLOR_GRAY2RGB)
     rgb_img = np.float32(rgb_img) / 255

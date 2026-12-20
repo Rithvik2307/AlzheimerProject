@@ -5,3 +5,8 @@ __pycache__/
 
 # Ignore the trained brain (optional, but recommended if >100MB)
 best_model.pth
+# scratch files from the audit
+_groups_*.npy
+_split_*.npy
+*.pth
+!best_model.pth
