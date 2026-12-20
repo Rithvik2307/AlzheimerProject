@@ -1,85 +1,129 @@
-import torch
-import cv2
-import numpy as np
-from pytorch_grad_cam import GradCAM
-from pytorch_grad_cam.utils.image import show_cam_on_image
-from model import build_model, gradcam_target_layers, ARCHITECTURES
-import matplotlib.pyplot as plt
+"""Grad-CAM, implemented directly with PyTorch hooks.
+
+No cv2 and no grad-cam package. The whole method is about forty lines:
+capture the last convolutional block's activations and the gradients
+flowing back into them, weight each channel by its mean gradient, sum,
+and keep the positive part.
+
+A WORD ON WHAT THIS SHOWS. The corrected model classifies 16 of 25
+held-out patients (Fisher p = 0.21), which is not distinguishable from the
+majority-class baseline. So this heatmap shows where a weak classifier puts
+its attention. It is NOT evidence that the model has found cortical atrophy
+or any other pathology, and it should not be captioned that way.
+"""
 import os
 
-def generate_heatmap(image_path, model_path="best_model.pth"):
-    # 1. Load Model
-    device = torch.device("cpu") # Visualization is safer on CPU
-    ckpt = torch.load(model_path, map_location=device, weights_only=False)
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from dataset import IMAGENET_MEAN, IMAGENET_STD
+from model import ARCHITECTURES, build_model, gradcam_target_layers
+
+CHECKPOINT = "best_model.pth"
+OUT = "gradcam_result.jpg"
+
+
+def load_model(path, device):
+    ckpt = torch.load(path, map_location=device, weights_only=False)
     arch = ckpt.get("arch", "cnn")
     classes = ckpt.get("classes", ["Demented", "NonDemented"])
     model = build_model(arch, num_classes=len(classes)).to(device)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
+    return model, arch, classes
 
-    spec = ARCHITECTURES[arch]
-    target_layers = gradcam_target_layers(model, arch)
 
-    # 2. Prepare Image
-    img_raw = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
-    if img_raw is None:
-        raise FileNotFoundError(f"Could not open image at {image_path}")
-        
+def prepare(image_path, spec, device):
+    """Exactly the preprocessing dataset.py applies at evaluation time."""
     size = spec["img_size"]
-    img_raw = cv2.resize(img_raw, (size, size))
-    scaled = torch.tensor(img_raw / 255.0, dtype=torch.float32)
+    grey = Image.open(image_path).convert("L").resize((size, size), Image.BILINEAR)
+    scaled = torch.tensor(np.asarray(grey, dtype=np.float32) / 255.0)
     if spec["channels"] == 3:
-        # Repeat the slice across RGB and apply ImageNet normalisation,
-        # matching exactly what dataset.py feeds the model.
-        mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-        std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
-        input_tensor = ((scaled.unsqueeze(0).repeat(3, 1, 1) - mean) / std).unsqueeze(0).to(device)
+        mean = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
+        std = torch.tensor(IMAGENET_STD).view(3, 1, 1)
+        x = ((scaled.unsqueeze(0).repeat(3, 1, 1) - mean) / std).unsqueeze(0)
     else:
-        input_tensor = scaled.unsqueeze(0).unsqueeze(0).to(device)
+        x = scaled.unsqueeze(0).unsqueeze(0)
+    return x.to(device), np.asarray(grey, dtype=np.float32) / 255.0
 
-    rgb_img = cv2.cvtColor(img_raw, cv2.COLOR_GRAY2RGB)
-    rgb_img = np.float32(rgb_img) / 255
 
-    # 3. Initialize Grad-CAM
-    cam = GradCAM(model=model, target_layers=target_layers)
+def grad_cam(model, layer, x, class_index=None):
+    """Returns (heatmap in [0,1] at input resolution, predicted index, probs)."""
+    captured = {}
 
-    # 4. Generate Heatmap
-    grayscale_cam = cam(input_tensor=input_tensor, targets=None)[0, :]
-    visualization = show_cam_on_image(rgb_img, grayscale_cam, use_rgb=True)
+    def forward_hook(_module, _inputs, output):
+        captured["activations"] = output
+        output.register_hook(lambda grad: captured.__setitem__("grads", grad))
 
-    # 5. Display Result
-    plt.figure(figsize=(10, 5))
-    plt.subplot(1, 2, 1)
-    plt.imshow(rgb_img)
-    plt.title("Original MRI Scan")
-    plt.axis('off')
+    handle = layer.register_forward_hook(forward_hook)
+    try:
+        logits = model(x)
+        probs = torch.softmax(logits, dim=1)[0].detach().cpu().numpy()
+        target = int(logits.argmax(1).item()) if class_index is None else class_index
+        model.zero_grad(set_to_none=True)
+        logits[0, target].backward()
+    finally:
+        handle.remove()
 
-    plt.subplot(1, 2, 2)
-    plt.imshow(visualization)
-    plt.title("AI Focus (Grad-CAM)")
-    plt.axis('off')
+    activations = captured["activations"][0]          # channels, h, w
+    gradients = captured["grads"][0]                  # channels, h, w
+    weights = gradients.mean(dim=(1, 2))              # one weight per channel
+    cam = torch.relu((weights[:, None, None] * activations).sum(0))
 
-    plt.tight_layout()
-    plt.show()
-    
-    cv2.imwrite("gradcam_result.jpg", cv2.cvtColor(visualization, cv2.COLOR_RGB2BGR) * 255)
-    print("Result saved as 'gradcam_result.jpg'")
+    cam = F.interpolate(cam[None, None], size=x.shape[-2:],
+                        mode="bilinear", align_corners=False)[0, 0]
+    cam = cam.detach().cpu().numpy()
+    span = cam.max() - cam.min()
+    return (cam - cam.min()) / span if span > 0 else np.zeros_like(cam)
+
+
+def generate_heatmap(image_path, model_path=CHECKPOINT):
+    device = torch.device("cpu")        # attribution is cheap and safest on CPU
+    model, arch, classes = load_model(model_path, device)
+    spec = ARCHITECTURES[arch]
+    layer = gradcam_target_layers(model, arch)[0]
+
+    x, grey = prepare(image_path, spec, device)
+    with torch.enable_grad():
+        logits = model(x)
+        predicted = int(logits.argmax(1).item())
+        confidence = float(torch.softmax(logits, 1)[0, predicted])
+    cam = grad_cam(model, layer, x)
+
+    heat = plt.get_cmap("jet")(cam)[..., :3]
+    base = np.repeat(grey[..., None], 3, axis=2)
+    overlay = np.clip(0.55 * base + 0.45 * heat, 0, 1)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+    axes[0].imshow(grey, cmap="gray")
+    axes[0].set_title("MRI slice")
+    axes[1].imshow(overlay)
+    axes[1].set_title(f"Grad-CAM  |  predicted {classes[predicted]} "
+                      f"({confidence*100:.0f}%)")
+    for ax in axes:
+        ax.axis("off")
+    fig.suptitle("Where a weak classifier looks. Not evidence of pathology.",
+                 fontsize=9, y=0.04)
+    fig.tight_layout()
+    fig.savefig(OUT, dpi=140, bbox_inches="tight")
+    print(f"Predicted {classes[predicted]} at {confidence*100:.1f}% confidence")
+    print(f"Saved {OUT}")
+
+
+def pick_original(folder="Dataset/Demented"):
+    """An ORIGINAL image, never one of the pre-augmented UUID copies."""
+    import re
+    for name in sorted(os.listdir(folder)):
+        if (name.lower().endswith((".jpg", ".jpeg", ".png"))
+                and not re.match(r'^[0-9a-f]{8}-', name, re.I)):
+            return os.path.join(folder, name)
+    raise FileNotFoundError(f"No original images found in {folder}")
+
 
 if __name__ == "__main__":
-    # Point this to a real image in your dataset
-    # You can change 'NonDemented' to 'Demented' to test different brains
-    test_image_path = "./Dataset/Demented/scan_101.jpg" 
-    
-    # Small helper to find ANY image if scan_101 doesn't exist
-    if not os.path.exists(test_image_path):
-        # Just grab the first file in the directory
-        folder = "./Dataset/Demented"
-        files = os.listdir(folder)
-        if len(files) > 0:
-            test_image_path = os.path.join(folder, files[0])
-    
-    if os.path.exists(test_image_path):
-        print(f"Explaining image: {test_image_path}")
-        generate_heatmap(test_image_path)
-    else:
-        print("Could not find an image to test. Check your Dataset folder.")
+    path = pick_original()
+    print(f"Explaining: {path}")
+    generate_heatmap(path)

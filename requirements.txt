@@ -1,8 +1,6 @@
 torch
 torchvision
-opencv-python
 matplotlib
 scikit-learn
 seaborn
-grad-cam
 numpy
