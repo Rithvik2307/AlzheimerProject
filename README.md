@@ -1,74 +1,127 @@
-# Explainable Deep Learning for Early Alzheimer’s Detection 🧠
+# Alzheimer's MRI Classification: an audit of a leaky benchmark
 
-![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)
-![Computer Vision](https://img.shields.io/badge/Computer_Vision-Model-blue?style=for-the-badge)
-![Research](https://img.shields.io/badge/Research-Grad--CAM-success?style=for-the-badge)
+This repository began as a CNN that reported **97.96% accuracy** at detecting
+very mild dementia from brain MRI slices. That number was wrong.
 
-## 📌 The Goal
-This project implements a **Convolutional Neural Network (CNN)** to detect Alzheimer's Dementia from 3D MRI scans. Beyond simple classification, it utilizes **Grad-CAM (Gradient-weighted Class Activation Mapping)** to provide explainability, highlighting exactly *where* in the brain the model detects anomalies.
+Three separate forms of label leakage were inflating it. After correcting all
+three, the honest result is that **this dataset and model cannot demonstrate
+dementia detection at all**: 16 of 25 held-out patients classified correctly,
+against a 15 of 25 majority-class baseline, Fisher exact p = 0.21.
 
-## 📸 Model Interpretation (The "Why")
-The image below demonstrates the model's decision-making process. The **Red/Yellow** regions indicate areas of high activation, specifically focusing on cortical atrophy and ventricular enlargement key to Alzheimer's diagnosis.
+The audit is the contribution. Every script needed to reproduce it is here.
 
-![Model Explanation](gradcam_result.jpg)
-*(Figure 1: Grad-CAM activation heatmap showing the model's focus on the ventricular region)*
+## The three leaks
 
----
+### 1. The test set was never held out
 
-## 🛠️ Technical Stack
-* **Core Framework:** PyTorch & Torchvision
-* **Architecture:** Custom 3-Layer CNN with Max Pooling
-* **Explainability:** Grad-CAM Implementation
-* **Data Processing:** OpenCV & NumPy
-* **Evaluation:** Scikit-Learn & Seaborn
+`dataset.py` called `random_split` with no fixed seed, and `train.py` and
+`evaluate.py` each called it separately. Every run drew a different split, so
+most images the model was scored on had already been trained on.
 
-## 📂 Project Structure
-* `dataset.py`: ETL pipeline (Image loading, resizing to 128x128, Normalization).
-* `model.py`: PyTorch CNN definition.
-* `train.py`: Training loop with CrossEntropyLoss and Adam Optimizer.
-* `evaluate.py`: Generates performance metrics (Confusion Matrix, Recall).
-* `explain.py`: Visualization script using Grad-CAM.
+**Corrected accuracy: 97.96% → 65.07%**
 
-## 📊 Results & Performance
-The model was trained for 10 epochs and achieved a final test accuracy of **97.96%** on a withheld test set of 4,800 images.
+### 2. The dataset is pre-augmented
 
-### Key Metrics
-* **Accuracy:** 97.96%
-* **Recall (Sensitivity):** 99% (Identified 2,228 out of 2,253 Demented cases)
-* **Training Loss:** 0.0258
-* **False Negative Rate:** < 1.1%
+Of the 24,000 files, 18,560 have UUID names and are augmented copies
+generated from the 5,440 originals. Augmented copies of one scan land on
+both sides of any image-level split, so a fixed seed does not help.
 
-### Detailed Breakdown (Confusion Matrix)
-The model prioritizes minimizing False Negatives (missing a diagnosis), which is critical for medical screening tools.
+Proving it needed a control, because two different brain MRIs already
+correlate highly. Images were reduced to 64x64, mean-centred and normalised,
+then matched by correlation. `audit_dataset.py` reproduces this.
 
-| Metric | Count | Description |
-| :--- | :--- | :--- |
-| **True Positives** | 2,228 | Correctly identified as Demented |
-| **True Negatives** | 2,482 | Correctly identified as Healthy |
-| **False Positives** | 65 | Healthy patients flagged for review |
-| **False Negatives** | **25** | **Only 25 missed cases out of 4,800** |
+| Best-match correlation | Augmented images | Control originals |
+| :--- | ---: | ---: |
+| r > 0.9999 | 7.8% | 0.0% |
+| r > 0.999 | 16.2% | 0.0% |
+| r > 0.995 | 19.6% | 2.2% |
 
-### 🧠 Interpretability (Grad-CAM)
-To ensure the model isn't a "black box," I implemented **Grad-CAM (Gradient-weighted Class Activation Mapping)**.
+Training on originals only, with augmentation applied inside the training
+loop, and fine-tuning a pretrained ResNet18 gave **99.33% validation balanced
+accuracy**. That was the clue that something was still wrong.
 
-This visualizes the specific regions of the MRI that led to the diagnosis. As seen in the results, the model correctly focuses on the **ventricles and hippocampus**—areas known to atrophy in Alzheimer's patients—rather than background noise.
+### 3. The 5,440 "originals" are 170 patients, not 5,440 brains
 
-## 🚀 How to Run
-1.  **Install Dependencies:**
-    ```bash
-    pip install torch torchvision opencv-python matplotlib scikit-learn seaborn
-    ```
-2.  **Train the Model:**
-    ```bash
-    python train.py
-    ```
-    *(Achieved Loss < 0.10 after 10 Epochs)*
-3.  **Evaluate Performance:**
-    ```bash
-    python evaluate.py
-    ```
-    *(Prints the Confusion Matrix and Accuracy Score)*
-4.  **Generate Explanation:**
-    ```bash
-    python explain.py
-    ```
+A result that good on a task this hard deserved suspicion, so it got a
+sanity check: **1-nearest-neighbour on raw downsampled pixels, with no
+learning at all, scored 99.75% on the same split.** 87.6% of validation
+images had a training image at r > 0.99. The split was being solved by
+matching near-identical pictures.
+
+Clustering the originals by pixel correlation at r > 0.985 gave an
+unambiguous structure: **exactly 170 groups of exactly 32 images, every group
+purely one class.** 170 x 32 = 5,440. These are 170 patients with 32 MRI
+slices each, 70 Demented and 100 NonDemented.
+
+The file names encode it, read the right way round: in `26 (44).jpg` the
+number in parentheses is the patient and the leading number is the slice
+index. `recover_subjects.py` reconstructs the grouping.
+
+A random image-level split therefore put 31 slices of a patient in training
+and the rest in test. The model was recognising patients, and dementia status
+came along for free because each patient carries one label.
+
+## The honest result
+
+Split by patient (120 train, 25 validation, 25 test), fine-tuned ResNet18,
+evaluated at patient level by pooling each patient's 32 slices.
+
+| Unit of analysis | Result |
+| :--- | :--- |
+| Slices (n = 800) | 65.62% accuracy, 68.44% balanced accuracy |
+| **Patients (n = 25)** | **16/25 = 64.0%**, 95% CI 44.5% to 79.8% |
+| Majority-class baseline | 15/25 = 60.0% |
+| Fisher exact test | **p = 0.21** |
+
+Per class: 8 of 10 Demented patients correct, 8 of 15 NonDemented.
+
+The slice-level figure looks more convincing than it is, because 800 slices
+from 25 patients are not 800 independent samples. The patient is the
+independent unit, and it is also what a clinician diagnoses.
+
+**The model beats the baseline by one patient.** At n = 25 the study has only
+37% power to detect a true 67% effect, so this is not evidence of absence
+either. It is an underpowered experiment, and about 100 test patients would
+be needed for 95% power.
+
+## Why published results on this dataset reach 97%+
+
+Papers using this benchmark commonly report 97-99%. The three leaks above are
+sufficient to produce those numbers without any clinical signal, and none of
+them is visible unless specifically looked for.
+
+## Reproducing the audit
+
+```bash
+pip install -r requirements.txt
+
+python3 audit_dataset.py        # leak 2: augmented copies, with a control
+python3 recover_subjects.py     # leak 3: recovers the 170 patients
+python3 train.py                # subject-level split, pretrained ResNet18
+python3 evaluate.py             # slice-level metrics on the test split
+python3 evaluate_subjects.py    # patient-level metrics with Wilson intervals
+python3 explain.py              # Grad-CAM heatmap
+```
+
+## Files
+
+| File | Purpose |
+| :--- | :--- |
+| `dataset.py` | Originals-only, subject-level, seeded 70/15/15 split |
+| `model.py` | Pretrained ResNet18 and the original from-scratch CNN |
+| `train.py` | Class-weighted loss, cosine schedule, early stopping on validation |
+| `evaluate.py` | Slice-level test metrics |
+| `evaluate_subjects.py` | Patient-level metrics, majority vote and mean probability |
+| `audit_dataset.py` | Evidence for the pre-augmentation leak |
+| `recover_subjects.py` | Recovers patient identity by clustering |
+| `*_OLD.py` | Pre-correction versions, kept for comparison |
+
+## Limitations
+
+- 25 test patients is too few to settle the question either way.
+- The positive class is built mainly from files named `verymildDem*`, so the
+  task is *very mild* dementia versus none, harder than the "demented versus
+  not" framing the original README implied.
+- Single 2D slices discard the volumetric information clinical assessment
+  relies on.
+- `gradcam_result.jpg` predates the corrections and needs regenerating.
