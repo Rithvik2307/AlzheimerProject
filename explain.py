@@ -87,7 +87,7 @@ def generate_heatmap(image_path, model_path=CHECKPOINT):
     layer = gradcam_target_layers(model, arch)[0]
 
     x, grey = prepare(image_path, spec, device)
-    with torch.enable_grad():
+    with torch.no_grad():
         logits = model(x)
         predicted = int(logits.argmax(1).item())
         confidence = float(torch.softmax(logits, 1)[0, predicted])
@@ -105,10 +105,12 @@ def generate_heatmap(image_path, model_path=CHECKPOINT):
                       f"({confidence*100:.0f}%)")
     for ax in axes:
         ax.axis("off")
-    fig.suptitle("Where a weak classifier looks. Not evidence of pathology.",
-                 fontsize=9, y=0.04)
-    fig.tight_layout()
-    fig.savefig(OUT, dpi=140, bbox_inches="tight")
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.text(0.5, 0.025,
+             "Where a weak classifier looks, not evidence of pathology. "
+             "Note the attention outside the skull.",
+             ha="center", fontsize=9, color="0.35")
+    fig.savefig(OUT, dpi=140)
     print(f"Predicted {classes[predicted]} at {confidence*100:.1f}% confidence")
     print(f"Saved {OUT}")
 
